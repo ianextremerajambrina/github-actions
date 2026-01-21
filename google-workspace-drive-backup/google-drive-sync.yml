@@ -1,0 +1,71 @@
+# Nombre del workflow
+name: Construir y Subir a Google Drive
+
+# Eventos que disparan el flujo de trabajo
+on:
+  push:
+    branches:
+      - <RAMA_DEL_PROYECTO> # Cambiar por la rama que activa el despliegue
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest # Entorno de ejecución
+
+    steps:
+      # Paso 1: Clonar el repositorio en el runner
+      - name: Checkout del código
+        uses: actions/checkout@v4
+
+      # Paso 2: Configurar el entorno de Node.js
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      # Paso 3: Instalar dependencias del proyecto
+      - name: Instalar dependencias
+        run: npm install
+
+      # Paso 4: Realizar la construcción del proyecto (Build)
+      - name: Construir proyecto con Vite
+        run: npm run build
+
+      # Paso 5: Instalar herramientas necesarias para la transferencia y backup
+      - name: Instalar rclone, zip y jq
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rclone zip jq
+
+      # Paso 6: Configurar rclone para conectar con Google Drive usando cuenta de servicio e impersonación
+      - name: Configurar credenciales de Google Drive con impersonación
+        run: |
+          echo "${{ secrets.<FICHERO_CREDENCIALES> }}" | base64 --decode > credentials.json
+          rclone config delete gdrive || true
+          rclone config create gdrive drive \
+            scope=drive \
+            service_account_file="$(pwd)/credentials.json" \
+            impersonate=<CORREO_A_IMPERSONAR> \
+            --config=rclone.conf \
+            --non-interactive
+
+      # Paso 7: Sincronizar la carpeta de salida (dist) con el destino en Google Drive
+      - name: Subir carpeta 'dist' a Google Drive (<NOMBRE_DE_LA_CARPETA>)
+        run: |
+          rclone mkdir gdrive:<NOMBRE_DE_LA_CARPETA> --config=rclone.conf || true
+          rclone sync ./dist gdrive:<NOMBRE_DE_LA_CARPETA> --config=rclone.conf --create-empty-src-dirs --progress
+
+      # Paso 8: Generar un archivo comprimido del código fuente como respaldo
+      - name: Comprimir proyecto (excepto node_modules y dist)
+        run: |
+          TZ='Europe/Madrid' DATE=$(date +'%Y-%m-%d_%H-%M-%S')
+          ZIP_NAME="flipagram-source-${DATE}.zip"
+          echo "Backup generado el $DATE (zona horaria: Europa/Madrid)" > build-info.txt
+          zip -r "$ZIP_NAME" . -x "node_modules/**" "dist/**" && zip "$ZIP_NAME" build-info.txt
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
+      # Paso 9: Subir el backup ZIP a la misma carpeta de Google Drive
+      - name: Subir ZIP a Google Drive (<NOMBRE_DE_LA_CARPETA>)
+        run: |
+          rclone mkdir gdrive:<NOMBRE_DE_LA_CARPETA> --config=rclone.conf || true
+          rclone copy "$ZIP_NAME" gdrive:<NOMBRE_DE_LA_CARPETA> --config=rclone.conf --progress
